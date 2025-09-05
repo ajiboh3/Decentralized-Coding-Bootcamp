@@ -1,4 +1,159 @@
-;; Decentralized Coding Bootcamp Contract
+;; Admin functions
+(define-public (set-platform-fee (new-fee uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (<= new-fee u10000000) err-maximum-exceeded) ;; Max 10 STX platform fee
+    (ok (var-set platform-fee new-fee))
+  )
+)
+
+(define-public (verify-instructor (instructor principal))
+  (let ((profile (unwrap! (map-get? instructor-profiles { instructor: instructor }) err-not-found)))
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (not (is-user-blacklisted instructor)) err-blacklisted)
+    (ok (map-set instructor-profiles
+      { instructor: instructor }
+      (merge profile { verified: true })
+    ))
+  )
+)
+
+;; Emergency Security Functions
+(define-public (pause-contract)
+  (begin
+    (asserts! (or (is-eq tx-sender contract-owner) (has-admin-role tx-sender "emergency")) err-owner-only)
+    (ok (var-set contract-paused true))
+  )
+)
+
+(define-public (unpause-contract)
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (ok (var-set contract-paused false))
+  )
+)
+
+(define-public (blacklist-user (user principal) (reason (string-ascii 200)))
+  (begin
+    (asserts! (or (is-eq tx-sender contract-owner) (has-admin-role tx-sender "moderator")) err-owner-only)
+    (asserts! (validate-string-input reason) err-invalid-input)
+    (ok (map-set blacklisted-users 
+      { user: user } 
+      { blacklisted-at: block-height, reason: reason }
+    ))
+  )
+)
+
+(define-public (unblacklist-user (user principal))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (ok (map-delete blacklisted-users { user: user }))
+  )
+)
+
+(define-public (grant-admin-role (admin principal) (role (string-ascii 20)))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (or (is-eq role "moderator") (is-eq role "emergency")) err-invalid-input)
+    (ok (map-set admin-roles 
+      { admin: admin } 
+      { role: role, granted-at: block-height }
+    ))
+  )
+)
+
+(define-public (revoke-admin-role (admin principal))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (ok (map-delete admin-roles { admin: admin }))
+  )
+)
+
+(define-public (set-rate-limits (window uint) (max-actions uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (validate-numeric-range window u1 u1440) err-invalid-input) ;; 1 block to 24 hours
+    (asserts! (validate-numeric-range max-actions u1 u100) err-invalid-input) ;; 1 to 100 actions
+    (var-set rate-limit-window window)
+    (ok (var-set max-actions-per-window max-actions))
+  )
+)
+
+(define-public (set-course-limits (min-duration uint) (max-duration uint) (max-fee uint) (max-students uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (< min-duration max-duration) err-invalid-input)
+    (asserts! (validate-numeric-range min-duration u1 u52) err-invalid-input)
+    (asserts! (validate-numeric-range max-duration u1 u104) err-invalid-input)
+    (var-set min-course-duration min-duration)
+    (var-set max-course-duration max-duration)
+    (var-set max-course-fee max-fee)
+    (ok (var-set max-students-per-course max-students))
+  )
+)
+
+(define-public (emergency-withdraw (amount uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (var-get emergency-mode) err-unauthorized)
+    (try! (stx-transfer? amount (as-contract tx-sender) contract-owner))
+    (ok true)
+  )
+)
+
+(define-public (activate-emergency-mode)
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set emergency-mode true)
+    (ok (var-set contract-paused true))
+  )
+)
+
+(define-public (deactivate-emergency-mode)
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set emergency-mode false)
+    (ok (var-set contract-paused false))
+  )
+)
+
+;; Multi-signature withdrawal system for large amounts
+(define-public (request-large-withdrawal (amount uint))
+  (let ((request-id (var-get next-course-id))) ;; Reuse counter for simplicity
+    (asserts! (or (is-eq tx-sender contract-owner) (has-admin-role tx-sender "moderator")) err-owner-only)
+    (asserts! (> amount u50000000) err-minimum-not-met) ;; Only for amounts > 50 STX
+    (map-set withdrawal-requests
+      { request-id: request-id }
+      {
+        requester: tx-sender,
+        amount: amount,
+        requested-at: block-height,
+        executed: false,
+        approved: false
+      }
+    )
+    (ok request-id)
+  )
+)
+
+(define-public (approve-withdrawal (request-id uint))
+  (let ((request (unwrap! (map-get? withdrawal-requests { request-id: request-id }) err-not-found)))
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (not (get executed request)) err-invalid-status)
+    (map-set withdrawal-requests
+      { request-id: request-id }
+      (merge request { approved: true })
+    )
+    (ok true)
+  )
+)
+
+(define-public (execute-withdrawal (request-id uint))
+  (let ((request (unwrap! (map-get? withdrawal-requests { request-id: request-id }) err-not-found)))
+    (asserts! (is-eq tx-sender (get requester request)) err-unauthorized)
+    (asserts! (get approved request) err-unauthorized)
+    (asserts! (not (get executed request)) err-invalid-status)
+    (asserts! (< (- block-height (get requested-at request)) u1440) err-invalid-status) ;; 24 ;; Decentralized Coding Bootcamp Contract
 ;; A community-driven programming education platform on Stacks
 
 ;; Constants
